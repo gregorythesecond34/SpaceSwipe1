@@ -232,6 +232,7 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
         parkedNow = new List<IntPtr>();
         if (target == IntPtr.Zero)
         {
+            parking.SuppressUnpark(400);
             foreach (var w in ctx.Present.Values.Where(w => w.IsShowing).OrderBy(w => w.Z))
             {
                 parking.Park(w.Hwnd, ctx.Mon.Device);
@@ -356,8 +357,8 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
 
             double target = commit ? -d.PreparedDir * travel : 0;
             double remain = Math.Abs(target - o);
-            double ms = Math.Clamp(remain / d.W * 420, 90, 320);
-            if (Math.Abs(v) > 1) ms = Math.Clamp(Math.Min(ms, remain / Math.Abs(v) * 1000 * 1.7), 90, 320);
+            double ms = Math.Clamp(remain / d.W * 380, 65, 300);
+            if (Math.Abs(v) > 1) ms = Math.Clamp(Math.Min(ms, remain / Math.Abs(v) * 1000 * 1.6), 65, 300);
 
             overlay.AnimateOffset(o, target, (int)ms, d.PreparedDir);
             if (commit && d.Prep is { } p)
@@ -410,8 +411,9 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
         else if (t == IntPtr.Zero)
         {
             // Cached look of this monitor's desktop, or photograph it once (apps parked for an instant, behind the overlay).
-            var shot = DesktopCache.CopyOf(d.Ctx.Mon.Device) ?? CaptureDesktop(d.Ctx.Mon);
-            if (shot != null) overlay.SetAfterImage(shot);
+            var cached = DesktopCache.Borrow(d.Ctx.Mon.Device);
+            if (cached != null) overlay.SetAfterImage(cached, takeOwnership: false);
+            else if (CaptureDesktop(d.Ctx.Mon) is { } shot) overlay.SetAfterImage(shot, takeOwnership: true);
         }
         else
         {

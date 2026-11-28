@@ -318,8 +318,11 @@ internal sealed class TrayContext : ApplicationContext
         gestures.DragMoved += switcher.DragMove;
         gestures.DragEnded += switcher.DragEnd;
         msg.Handler = OnMessage;
-        touchTimer.Tick += (_, _) => gestures.CheckTimeout();
-        touchTimer.Start();
+        touchTimer.Tick += (_, _) =>
+        {
+            gestures.CheckTimeout();
+            if (!gestures.NeedsTimeout) touchTimer.Stop();
+        };
 
         bool raw = gestures.Register(msg.Handle);
         Log.Write($"SpaceSwipe {Application.ProductVersion} started; touchpad raw input registered={raw}");
@@ -370,6 +373,7 @@ internal sealed class TrayContext : ApplicationContext
             case WM_INPUT:
                 TouchpadGestures.InputDelayMs = unchecked(Environment.TickCount - GetMessageTime()); // time spent queued
                 gestures.OnWmInput(m.LParam);
+                if (gestures.NeedsTimeout && !touchTimer.Enabled) touchTimer.Start();
                 break;
             case WM_HOTKEY:
                 switch ((int)m.WParam)

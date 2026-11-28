@@ -214,6 +214,8 @@ internal sealed class TouchpadGestures : IDisposable
         }
     }
 
+    public bool NeedsTimeout => mode is Mode.Pending or Mode.Drag or Mode.VDrag || (FingerDrag?.Active ?? false) || (FingerDrag?.IsArmed ?? false);
+
     /// <summary>Called on a timer: ends a drag if the touchpad stopped sending frames.</summary>
     public void CheckTimeout()
     {
@@ -274,7 +276,8 @@ internal sealed class TouchpadGestures : IDisposable
         double fx = (cx - sx) / width, fy = (cy - sy) / width; // both in touchpad widths
         if (mode == Mode.Pending)
         {
-            if (Math.Abs(fx) >= DeadZone && Math.Abs(fx) > 1.2 * Math.Abs(fy))
+            double hDead = Math.Min(DeadZone, 0.006);
+            if (Math.Abs(fx) >= hDead && Math.Abs(fx) > 1.15 * Math.Abs(fy))
             {
                 mode = Mode.Drag;
                 sx = cx; // start from where the drag was recognised, so nothing jumps

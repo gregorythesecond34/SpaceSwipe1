@@ -16,7 +16,9 @@ internal sealed class Parking : IDisposable
     readonly WinEventProc hookProc; // keep the delegate alive
     readonly IntPtr fgHook, minHook;
     IntPtr lastForeground, lastMinimized;
-    long lastMinimizedAt;
+    long lastMinimizedAt, suppressUnparkUntil;
+
+    public void SuppressUnpark(int ms = 400) => suppressUnparkUntil = Environment.TickCount64 + ms;
 
     /// <summary>Returns the topmost ordinary window on the given monitor when a parked window must stay hidden.</summary>
     public Func<string, IntPtr>? FallbackWindow { get; set; }
@@ -100,9 +102,10 @@ internal sealed class Parking : IDisposable
 
             // Closing or minimizing a desktop window makes Windows activate the next window in z-order,
             // which is often a parked app. Leave it parked and focus the next normal window or the desktop.
+            bool suppressed = Environment.TickCount64 < suppressUnparkUntil;
             bool recentlyMinimized = lastForeground == lastMinimized && Environment.TickCount64 - lastMinimizedAt < 500;
-            if (lastForeground != IntPtr.Zero && lastForeground != h &&
-                (recentlyMinimized || !IsWindow(lastForeground) || !IsWindowVisible(lastForeground) || IsIconic(lastForeground)))
+            if (suppressed || (lastForeground != IntPtr.Zero && lastForeground != h &&
+                (recentlyMinimized || !IsWindow(lastForeground) || !IsWindowVisible(lastForeground) || IsIconic(lastForeground))))
             {
                 var mon = parked[h].Monitor;
                 var next = FallbackWindow?.Invoke(mon) ?? IntPtr.Zero;

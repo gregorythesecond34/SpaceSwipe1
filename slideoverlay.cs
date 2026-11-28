@@ -70,6 +70,7 @@ internal sealed class Shot : IDisposable
 internal sealed class SlideOverlay : NativeWindow, IDisposable
 {
     Shot? before, after, back;
+    bool ownsAfter = true;
     RECT stage;
     int lastCx = int.MinValue, lastNx = int.MinValue, lastSide = int.MinValue;
 
@@ -166,11 +167,12 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         return nextLive != null;
     }
 
-    /// <summary>Show a neighbouring space from a picture (the desktop). Takes ownership of the shot.</summary>
-    public void SetAfterImage(Shot shot)
+    /// <summary>Show a neighbouring space from a picture (the desktop).</summary>
+    public void SetAfterImage(Shot shot, bool takeOwnership = true)
     {
         ClearAfter();
         after = shot;
+        ownsAfter = takeOwnership;
         EnsureBack();
     }
 
@@ -305,15 +307,17 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
     /// <summary>Snapshot what is underneath the overlay now, as the neighbouring space.</summary>
     public void SetAfter()
     {
-        after?.Dispose();
+        if (ownsAfter) after?.Dispose();
         after = Shot.Capture(stage);
+        ownsAfter = true;
         EnsureBack();
     }
 
     public void ClearAfter()
     {
-        after?.Dispose();
+        if (ownsAfter) after?.Dispose();
         after = null;
+        ownsAfter = true;
         if (before == null) { back?.Dispose(); back = null; }
         Unregister(ref nextLive);
         lastNx = lastSide = int.MinValue;
@@ -382,14 +386,14 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         var sw = Stopwatch.StartNew();
         while (true)
         {
+            if (DwmFlush() != 0) Thread.Sleep(6); // pace to compositor vsync before sampling t
             double t = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / Math.Max(1, durationMs));
             frame(t);
-            if (DwmFlush() != 0) Thread.Sleep(6); // DwmFlush paces us to the compositor
             if (t >= 1.0) break;
         }
     }
 
-    static double EaseOut(double t) => 1 - Math.Pow(1 - t, 3);
+    static double EaseOut(double t) => 1 - Math.Pow(1 - t, 4);
 
     void EnsureBack()
     {
@@ -444,7 +448,9 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
     void Cleanup()
     {
         before?.Dispose(); before = null;
-        after?.Dispose(); after = null;
+        if (ownsAfter) after?.Dispose();
+        after = null;
+        ownsAfter = true;
         back?.Dispose(); back = null;
         Unregister(ref curLive);
         Unregister(ref nextLive);
