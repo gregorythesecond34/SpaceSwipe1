@@ -299,7 +299,7 @@ internal sealed class TouchpadGestures : IDisposable
             return;
         }
 
-        double v = mode == Mode.Drag ? fx : fy;
+        double v = mode == Mode.Drag ? (lastValue + 0.65 * (fx - lastValue)) : fy;
         lastValue = v;
         samples.Add((now, v));
         if (samples.Count > 64) samples.RemoveRange(0, samples.Count - 64);

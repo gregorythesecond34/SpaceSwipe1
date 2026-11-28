@@ -383,13 +383,27 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
 
     void Animate(int durationMs, Action<double> frame)
     {
-        var sw = Stopwatch.StartNew();
-        while (true)
+        timeBeginPeriod(1);
+        try
         {
-            if (DwmFlush() != 0) Thread.Sleep(6); // pace to compositor vsync before sampling t
-            double t = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / Math.Max(1, durationMs));
-            frame(t);
-            if (t >= 1.0) break;
+            var sw = Stopwatch.StartNew();
+            while (true)
+            {
+                double beforeFlush = sw.Elapsed.TotalMilliseconds;
+                if (DwmFlush() != 0) Thread.Sleep(8);
+                else
+                {
+                    double flushMs = sw.Elapsed.TotalMilliseconds - beforeFlush;
+                    if (flushMs < 3.0) Thread.Sleep(Math.Max(1, 8 - (int)flushMs));
+                }
+                double t = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / Math.Max(1, durationMs));
+                frame(t);
+                if (t >= 1.0) break;
+            }
+        }
+        finally
+        {
+            timeEndPeriod(1);
         }
     }
 
