@@ -16,11 +16,27 @@ internal sealed class Parking : IDisposable
     readonly WinEventProc hookProc; // keep the delegate alive
     readonly IntPtr fgHook, minHook;
 
+    // What was in front before the current foreground event. This is how a deliberate switch (Alt+Tab, taskbar,
+    // Task View) is told apart from Windows simply picking the next window in z-order after the one in front
+    // was closed or minimized.
+    IntPtr lastFg;
+    bool lastFgIsShellUi;
+    IntPtr lastMinimized;
+    long lastMinimizedAt;
+
+    /// <summary>
+    /// Where focus should go when Windows activates a parked window on its own (set by <see cref="WindowTracker"/>).
+    /// Returns zero when no ordinary window is on screen, in which case focus goes to the desktop.
+    /// </summary>
+    public Func<IntPtr>? ChooseForeground { get; set; }
+
     static string StatePath => Path.Combine(Log.Dir, "parked.json");
 
     public Parking()
     {
         RecoverFromCrash();
+        lastFg = GetForegroundWindow();
+        lastFgIsShellUi = lastFg != IntPtr.Zero && WindowTracker.IsShellWindow(lastFg);
         hookProc = OnWinEvent;
         fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
         minHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, IntPtr.Zero, hookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -29,6 +45,9 @@ internal sealed class Parking : IDisposable
     public bool IsParked(IntPtr h) => parked.ContainsKey(h);
 
     public string? MonitorOf(IntPtr h) => parked.TryGetValue(h, out var s) ? s.Monitor : null;
+
+    /// <summary>Where a parked window will be once it is put back (top-left of its window rectangle), or null.</summary>
+    public (int Left, int Top)? HomeOf(IntPtr h) => parked.TryGetValue(h, out var s) ? (s.Left, s.Top) : null;
 
     static int ParkY => GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) + 200;
 
@@ -67,11 +86,56 @@ internal sealed class Parking : IDisposable
     {
         if (idObject != 0 || hwnd == IntPtr.Zero) return;
         var root = GetAncestor(hwnd, GA_ROOT);
+        if (root == IntPtr.Zero) root = hwnd;
         var h = parked.ContainsKey(hwnd) ? hwnd : parked.ContainsKey(root) ? root : IntPtr.Zero;
+
+        if (evt == EVENT_SYSTEM_MINIMIZESTART)
+        {
+            lastMinimized = root;
+            lastMinimizedAt = Environment.TickCount64;
+            if (h == IntPtr.Zero) return;
+            Log.Write("parked window minimized: unparking");
+            Unpark(h);
+            return;
+        }
+
+        // The foreground changed.
+        var previous = lastFg;
+        bool previousWasShellUi = lastFgIsShellUi;
+        lastFg = root;
+        lastFgIsShellUi = WindowTracker.IsShellWindow(root);
         if (h == IntPtr.Zero) return;
-        // Activated via Alt+Tab / taskbar / Task View, or being minimized: bring it back on screen.
-        Log.Write($"parked window {(evt == EVENT_SYSTEM_FOREGROUND ? "activated" : "minimized")}: unparking");
+
+        if (PreviousWentAway(previous, previousWasShellUi))
+        {
+            // Windows only moved focus here because the window that was in front got closed or minimized, and this
+            // is simply the next one in z-order. That is not a request to switch space: leave it parked and give
+            // focus to a window that is actually on screen.
+            Log.Write("parked window picked by Windows after the previous window closed or minimized: leaving it parked");
+            HandFocusToVisibleWindow();
+            return;
+        }
+
+        // Activated deliberately (Alt+Tab / taskbar / Task View): bring it back on screen.
+        Log.Write("parked window activated: unparking");
         Unpark(h);
+    }
+
+    /// <summary>True when the window that was in front before is gone, hidden or minimized (not just replaced).</summary>
+    bool PreviousWentAway(IntPtr previous, bool wasShellUi)
+    {
+        // Taskbar, Alt+Tab and Task View windows are in front while the user is choosing a window: not "gone".
+        if (previous == IntPtr.Zero || wasShellUi) return false;
+        if (!IsWindow(previous) || !IsWindowVisible(previous) || IsIconic(previous)) return true;
+        return previous == lastMinimized && Environment.TickCount64 - lastMinimizedAt < 1500;
+    }
+
+    void HandFocusToVisibleWindow()
+    {
+        IntPtr next = IntPtr.Zero;
+        try { next = ChooseForeground?.Invoke() ?? IntPtr.Zero; }
+        catch (Exception ex) { Log.Write("choosing a window to focus failed: " + ex.Message); }
+        SpaceSwitcher.Focus(next != IntPtr.Zero ? next : GetShellWindow());
     }
 
     void Save()

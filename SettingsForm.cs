@@ -204,7 +204,7 @@ internal sealed class SettingsForm : Form
         row.Controls.Add(Button("Check for updates", (_, _) => _ = CheckForUpdates()));
         row.Controls.Add(Button("Project page", (_, _) => Open(Installer.RepoUrl)));
         row.Controls.Add(Button("Setup checks…", (_, _) => { using var s = new SetupForm(installed: true); s.ShowDialog(this); }));
-        row.Controls.Add(Button("Open log", (_, _) => { if (File.Exists(Log.FilePath)) Open(Log.FilePath); }));
+        row.Controls.Add(Button("Open log", (_, _) => { Log.Flush(); if (File.Exists(Log.FilePath)) Open(Log.FilePath); }));
         body.Controls.Add(row);
         body.Controls.Add(updateStatus);
     }

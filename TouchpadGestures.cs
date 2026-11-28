@@ -27,13 +27,33 @@ internal sealed class TouchpadGestures
     readonly List<Contact> frame = new();
     readonly ushort[] usageBuf = new ushort[32];
     readonly List<(long T, double Fx)> samples = new();
+    // Raw input arrives for every touchpad report (a hundred or more a second, even for ordinary pointer movement),
+    // so the buffers are kept and reused instead of allocating new ones each time.
+    IntPtr rawBuf;
+    int rawCap;
+    byte[]? reportBuf;
     int expected;
     Mode mode;
     double sx, sy, lastValue;
-    long lastFrameMs;
+    long lastFrameMs, landedMs;
+
+    /// <summary>Fingers that have just landed wobble a little; vertical gestures are not recognised until they settle.</summary>
+    const int SettleMs = 40;
 
     /// <summary>Movement before a drag starts, as a fraction of the touchpad width.</summary>
     public double DeadZone { get; set; } = 0.02;
+
+    /// <summary>
+    /// Movement before a vertical drag starts. Deliberately larger than <see cref="DeadZone"/>: sideways swipes
+    /// always drift up or down a little, and that drift must never start a vertical (overview) gesture.
+    /// </summary>
+    public double VerticalDeadZone => Math.Max(DeadZone * 2.5, 0.05);
+
+    /// <summary>
+    /// True while something needs <see cref="CheckTimeout"/> to be called regularly (a drag in progress, or a
+    /// three-finger drag that is held or waiting to be released). The caller can stop its timer otherwise.
+    /// </summary>
+    public bool NeedsTick => mode is Mode.Drag or Mode.VDrag || (FingerDrag?.Active ?? false);
     public bool LogFrames { get; set; }
 
     /// <summary>How long the touch report being handled waited in the message queue (diagnostics).</summary>
@@ -73,7 +93,13 @@ internal sealed class TouchpadGestures
         uint size = 0;
         GetRawInputData(lParam, RID_INPUT, IntPtr.Zero, ref size, headerSize);
         if (size == 0) return;
-        IntPtr buf = Marshal.AllocHGlobal((int)size);
+        if ((int)size > rawCap)
+        {
+            if (rawBuf != IntPtr.Zero) Marshal.FreeHGlobal(rawBuf);
+            rawBuf = Marshal.AllocHGlobal((int)size);
+            rawCap = (int)size;
+        }
+        IntPtr buf = rawBuf;
         try
         {
             if (GetRawInputData(lParam, RID_INPUT, buf, ref size, headerSize) != size) return;
@@ -86,20 +112,16 @@ internal sealed class TouchpadGestures
             int sizeHid = Marshal.ReadInt32(buf, off);
             int count = Marshal.ReadInt32(buf, off + 4);
             if (sizeHid <= 0 || count <= 0) return;
+            if (reportBuf == null || reportBuf.Length != sizeHid) reportBuf = new byte[sizeHid];
             for (int i = 0; i < count; i++)
             {
-                var report = new byte[sizeHid];
-                Marshal.Copy(buf + off + 8 + i * sizeHid, report, 0, sizeHid);
-                Process(dev, report);
+                Marshal.Copy(buf + off + 8 + i * sizeHid, reportBuf, 0, sizeHid);
+                Process(dev, reportBuf);
             }
         }
         catch (Exception ex)
         {
             Log.Write("raw input error: " + ex.Message);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buf);
         }
     }
 
@@ -261,6 +283,7 @@ internal sealed class TouchpadGestures
         {
             mode = Mode.Pending;
             sx = cx; sy = cy;
+            landedMs = now;
             return;
         }
 
@@ -275,7 +298,10 @@ internal sealed class TouchpadGestures
                 Log.Write("drag begin");
                 DragBegan?.Invoke();
             }
-            else if (Math.Abs(fy) >= DeadZone && Math.Abs(fy) > 1.2 * Math.Abs(fx))
+            // Vertical needs clearly more travel, a clearly vertical direction, and settled fingers. From here on
+            // a horizontal drag only ever reads the X axis, so up/down finger movement cannot move anything.
+            else if (now - landedMs >= SettleMs &&
+                     Math.Abs(fy) >= VerticalDeadZone && Math.Abs(fy) > 2.0 * Math.Abs(fx))
             {
                 mode = Mode.VDrag;
                 bool up = fy < 0;

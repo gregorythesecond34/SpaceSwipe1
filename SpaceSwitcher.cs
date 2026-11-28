@@ -8,6 +8,8 @@ namespace SpaceSwipe;
 /// </summary>
 internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay, Settings settings, Parking parking)
 {
+    Func<IntPtr, (int Left, int Top)?>? homeOf; // created once, not on every swipe
+
     /// <summary>The monitor's spaces at the moment a gesture starts.</summary>
     sealed class Context
     {
@@ -284,6 +286,7 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
                 ? ctx.Mon.Bounds : ctx.Mon.Work;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            overlay.HomeOf = homeOf ??= parking.HomeOf; // lets the overlay place parked windows' previews where they will be
             overlay.BeginLive(stage, ctx.Cur?.Hwnd ?? IntPtr.Zero);
             drag = new DragState { Ctx = ctx, W = stage.Width };
             Log.Write($"{ctx.Mon.Device}: drag over {ctx.Describe()} current={ctx.Ci} ({sw.ElapsedMilliseconds} ms)");

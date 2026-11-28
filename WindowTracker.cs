@@ -23,8 +23,20 @@ internal sealed class WindowTracker
 
     public HashSet<IntPtr> OwnWindows { get; } = new();
 
+    Parking? parking;
+
     /// <summary>Windows hidden below the screen for a Desktop space still belong to their monitor's row.</summary>
-    public Parking? Parking { get; set; }
+    public Parking? Parking
+    {
+        get => parking;
+        set
+        {
+            parking = value;
+            // When Windows activates a parked window by itself (the window in front was closed or minimized),
+            // Parking asks us which on-screen window should get focus instead.
+            if (value != null) value.ChooseForeground = NextForegroundCandidate;
+        }
+    }
 
     /// <summary>User preferences (borderless full screen, excluded apps).</summary>
     public Settings? Settings { get; set; }
@@ -63,6 +75,26 @@ internal sealed class WindowTracker
         "XamlExplorerHostIslandWindow", "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow",
         "MultitaskingViewFrame", "ForegroundStaging", "Shell_InputSwitchTopLevelWindow", "TaskListThumbnailWnd",
     };
+
+    /// <summary>Taskbar, desktop, Alt+Tab / Task View and similar shell windows (not ordinary apps).</summary>
+    public static bool IsShellWindow(IntPtr h) => ShellClasses.Contains(ClassOf(h));
+
+    /// <summary>
+    /// Where focus should go after a window closes or is minimized: the topmost ordinary window that is really on
+    /// screen (not minimized, not parked), on any monitor. This is what Windows itself would pick if parked windows
+    /// didn't exist. Zero if there is none.
+    /// </summary>
+    public IntPtr NextForegroundCandidate()
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, _) =>
+        {
+            if (!IsAppWindow(h) || IsIconic(h) || (Parking?.IsParked(h) ?? false)) return true;
+            found = h;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
 
     public static MonitorDesc GetMonitor(IntPtr hmon)
     {

@@ -216,16 +216,52 @@ internal static class Log
     public static string FilePath => Path.Combine(Dir, "log.txt");
     static readonly object Gate = new();
 
+    // Lines are queued and written in batches on a pool thread, so logging never stalls the UI thread
+    // (which is also the thread that follows the fingers) with disk access.
+    static readonly System.Collections.Concurrent.ConcurrentQueue<string> pending = new();
+    static int draining;
+
+    static Log() => AppDomain.CurrentDomain.ProcessExit += (_, _) => Drain();
+
     public static void Write(string line)
+    {
+        try
+        {
+            pending.Enqueue($"{DateTime.Now:HH:mm:ss.fff} {line}{Environment.NewLine}");
+            if (Interlocked.CompareExchange(ref draining, 1, 0) == 0)
+                ThreadPool.UnsafeQueueUserWorkItem(_ => Worker(), null);
+        }
+        catch { /* logging must never break the app */ }
+    }
+
+    static void Worker()
+    {
+        do
+        {
+            Thread.Sleep(100); // let a burst of lines gather into one write
+            Drain();
+            Volatile.Write(ref draining, 0);
+        }
+        while (!pending.IsEmpty && Interlocked.CompareExchange(ref draining, 1, 0) == 0);
+    }
+
+    /// <summary>Write everything queued so far, now (used before a crash can end the process).</summary>
+    public static void Flush() => Drain();
+
+    /// <summary>Write everything queued so far (also runs when the process exits).</summary>
+    static void Drain()
     {
         try
         {
             lock (Gate)
             {
+                var sb = new System.Text.StringBuilder();
+                while (pending.TryDequeue(out var l)) sb.Append(l);
+                if (sb.Length == 0) return;
                 Directory.CreateDirectory(Dir);
                 var fi = new FileInfo(FilePath);
                 if (fi.Exists && fi.Length > 1_000_000) fi.Delete();
-                File.AppendAllText(FilePath, $"{DateTime.Now:HH:mm:ss.fff} {line}{Environment.NewLine}");
+                File.AppendAllText(FilePath, sb.ToString());
             }
         }
         catch { /* logging must never break the app */ }
@@ -293,12 +329,14 @@ internal sealed class TrayContext : ApplicationContext
             Log.Write("unhandled: " + e.ExceptionObject);
             try { fingerDrag.Cancel(); } catch { }
             try { parking.UnparkAll(); } catch { }
+            Log.Flush(); // the process may be about to end
         };
         Application.ThreadException += (_, e) =>
         {
             Log.Write("ui exception: " + e.Exception);
             try { fingerDrag.Cancel(); } catch { }
             try { parking.UnparkAll(); } catch { }
+            Log.Flush();
         };
         tracker.OwnWindows.Add(overlay.Handle);
         tracker.OwnWindows.Add(msg.Handle);
@@ -317,8 +355,12 @@ internal sealed class TrayContext : ApplicationContext
         gestures.DragMoved += switcher.DragMove;
         gestures.DragEnded += switcher.DragEnd;
         msg.Handler = OnMessage;
-        touchTimer.Tick += (_, _) => gestures.CheckTimeout();
-        touchTimer.Start();
+        // The timer only runs while a drag is in progress (it used to tick 20 times a second forever, even idle).
+        touchTimer.Tick += (_, _) =>
+        {
+            gestures.CheckTimeout();
+            if (!gestures.NeedsTick) touchTimer.Stop();
+        };
 
         bool raw = gestures.Register(msg.Handle);
         Log.Write($"SpaceSwipe {Application.ProductVersion} started; touchpad raw input registered={raw}");
@@ -369,6 +411,7 @@ internal sealed class TrayContext : ApplicationContext
             case WM_INPUT:
                 TouchpadGestures.InputDelayMs = unchecked(Environment.TickCount - GetMessageTime()); // time spent queued
                 gestures.OnWmInput(m.LParam);
+                if (!touchTimer.Enabled && gestures.NeedsTick) touchTimer.Start();
                 break;
             case WM_HOTKEY:
                 switch ((int)m.WParam)
