@@ -207,6 +207,9 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
             return;
         }
 
+        if (ctx.Ci == 0)
+            DesktopCache.Set(ctx.Mon.Device, Shot.Capture(ctx.Mon.Work));
+
         bool animate = settings.Animate;
         try
         {
@@ -278,6 +281,8 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
         try
         {
             var ctx = Context.Capture(tracker);
+            if (ctx.Ci == 0)
+                DesktopCache.Set(ctx.Mon.Device, Shot.Capture(ctx.Mon.Work));
             // Full-screen (taskbar-covering) neighbours need the whole monitor as the stage.
             var stage = ctx.Cur?.Kind == WinKind.FullScreen ||
                         ctx.Space(ctx.Ci - 1)?.Kind == WinKind.FullScreen ||
@@ -356,7 +361,7 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
             bool commit = towardsNeighbour && (far || flick) && !flickBack;
 
             double target = commit ? -d.PreparedDir * travel : 0;
-            overlay.AnimateSpring(o, target, v, d.PreparedDir);
+            overlay.AnimateSpring(o, target, v, d.PreparedDir, commit ? 13.5 : 10.0);
             if (commit && d.Prep is { } p)
             {
                 // Now do the real switch, behind the final frame (which already shows the target exactly).

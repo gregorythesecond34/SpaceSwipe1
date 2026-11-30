@@ -69,7 +69,7 @@ internal sealed class Shot : IDisposable
 /// </summary>
 internal sealed class SlideOverlay : NativeWindow, IDisposable
 {
-    Shot? before, after, back;
+    Shot? before, after;
     bool ownsAfter = true;
     RECT stage;
     int lastCx = int.MinValue, lastNx = int.MinValue, lastSide = int.MinValue;
@@ -117,13 +117,8 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
             case WM_NCHITTEST: m.Result = HTTRANSPARENT; return;
             case WM_DPICHANGED: m.Result = IntPtr.Zero; return; // keep our physical-pixel size
             case WM_PAINT:
-                if (back != null) Present();
-                else if (stage.Width > 0 && stage.Height > 0)
-                {
-                    var dc = GetDC(Handle);
-                    PatBlt(dc, 0, 0, stage.Width, stage.Height, BLACKNESS);
-                    ReleaseDC(Handle, dc);
-                }
+                if (stage.Width > 0 && stage.Height > 0)
+                    PresentState();
                 ValidateRect(Handle, IntPtr.Zero);
                 m.Result = IntPtr.Zero;
                 return;
@@ -148,15 +143,10 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         stage = r;
         lastCx = lastNx = lastSide = int.MinValue;
         if (currentApp != IntPtr.Zero) curLive = Register(currentApp, currentRect);
-        if (curLive == null)
-        {
-            before = Shot.Capture(r);
-            EnsureBack();
-            Compose(0, before, 0, null);
-        }
+        if (curLive == null) before = Shot.Capture(r);
         PlaceLive(curLive, 0, true);
         SetWindowPos(Handle, HWND_TOPMOST, r.Left, r.Top, r.Width, r.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        if (back != null) Present();
+        PresentDirect(0, before, 0, null);
     }
 
     /// <summary>Show a neighbouring app as a live preview. Returns false if Windows wouldn't provide one.</summary>
@@ -173,7 +163,6 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         ClearAfter();
         after = shot;
         ownsAfter = takeOwnership;
-        EnsureBack();
     }
 
     Live? Register(IntPtr hwnd, RECT? realWinRect)
@@ -287,10 +276,8 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         stage = r;
         lastCx = lastNx = lastSide = int.MinValue;
         before = Shot.Capture(r);
-        EnsureBack();
-        Compose(0, before, 0, null);
         SetWindowPos(Handle, HWND_TOPMOST, r.Left, r.Top, r.Width, r.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        Present();
+        PresentDirect(0, before, 0, null);
         DwmFlush();
         DwmFlush(); // make sure the frozen frame is on screen before anything changes underneath
     }
@@ -298,7 +285,7 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
     /// <summary>Snapshot the new state underneath and slide. dir &gt; 0 = new space comes in from the right.</summary>
     public void Finish(int dir, int durationMs)
     {
-        if (before == null || back == null) { Hide(); return; }
+        if (before == null) { Hide(); return; }
         SetAfter();
         AnimateOffset(0, -dir * Travel, durationMs, dir);
         Hide();
@@ -310,7 +297,6 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         if (ownsAfter) after?.Dispose();
         after = Shot.Capture(stage);
         ownsAfter = true;
-        EnsureBack();
     }
 
     public void ClearAfter()
@@ -318,7 +304,6 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         if (ownsAfter) after?.Dispose();
         after = null;
         ownsAfter = true;
-        if (before == null) { back?.Dispose(); back = null; }
         Unregister(ref nextLive);
         lastNx = lastSide = int.MinValue;
     }
@@ -327,53 +312,39 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
     /// Draw one frame. offset = how far the old space has moved (negative = left).
     /// side = where the neighbour sits: +1 to the right, -1 to the left, 0 none.
     /// </summary>
-    public void Render(double offset, int side)
-    {
-        if (Frame(offset, side) && back != null) Present();
-    }
+    public void Render(double offset, int side) => Frame(offset, side);
 
-    /// <summary>Position everything for one frame (pictures into the back buffer, live previews via DWM).</summary>
-    bool Frame(double offset, int side)
+    /// <summary>Position everything for one frame (pictures straight to the DWM-composited window, live previews via DWM).</summary>
+    void Frame(double offset, int side)
     {
         double travel = Travel;
         int cx = (int)Math.Round(offset);
         int nx = (int)Math.Round(side > 0 ? offset + travel : offset - travel);
-        if (cx == lastCx && nx == lastNx && side == lastSide) return false;
+        if (cx == lastCx && nx == lastNx && side == lastSide) return;
         lastCx = cx; lastNx = nx; lastSide = side;
 
         if (before != null || (side != 0 && after != null))
-        {
-            EnsureBack();
-            Compose(cx, before, nx, side != 0 ? after : null);
-        }
+            PresentDirect(cx, before, nx, side != 0 ? after : null);
         PlaceLive(curLive, cx, true);
         PlaceLive(nextLive, nx, side != 0);
-        return true;
     }
 
     /// <summary>Ease the offset from one value to another, e.g. finishing or cancelling a drag.</summary>
     public void AnimateOffset(double from, double to, int durationMs, int side)
     {
         if (stage.Width <= 0 || (curLive == null && before == null)) return;
-        Animate(durationMs, t =>
-        {
-            if (Frame(from + (to - from) * EaseOut(t), side) && back != null) Present();
-        });
+        Animate(durationMs, t => Frame(from + (to - from) * EaseOut(t), side));
     }
 
     /// <summary>Critically-damped spring from current offset and finger velocity to target (zero snap, zero overshoot).</summary>
-    public void AnimateSpring(double from, double to, double velocityPxPerSec, int side)
+    public void AnimateSpring(double from, double to, double velocityPxPerSec, int side, double omega = 13.5)
     {
         if (stage.Width <= 0 || (curLive == null && before == null)) return;
         double dx = from - to;
-        if (Math.Abs(dx) < 0.5)
-        {
-            if (Frame(to, side) && back != null) Present();
-            return;
-        }
-        double maxV = stage.Width * 4.0;
+        if (Math.Abs(dx) < 0.5) { Frame(to, side); return; }
+
+        double maxV = stage.Width * 2.5;
         double v0 = Math.Clamp(velocityPxPerSec, -maxV, maxV);
-        const double omega = 17.0; // rad/s: settles smoothly in ~280-350ms without bounce
 
         timeBeginPeriod(1);
         try
@@ -394,8 +365,8 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
                 double pos = to + (dx + c * t) * exp;
                 double vel = (v0 - omega * c * t) * exp;
 
-                bool done = t >= 0.45 || (t >= 0.05 && Math.Abs(pos - to) < 0.75 && Math.Abs(vel) < 15.0);
-                if (Frame(done ? to : pos, side) && back != null) Present();
+                bool done = t >= 0.65 || (t >= 0.06 && Math.Abs(pos - to) < 0.75 && Math.Abs(vel) < 10.0);
+                Frame(done ? to : pos, side);
                 if (done) break;
             }
         }
@@ -413,8 +384,7 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         Animate(260, t =>
         {
             double off = amp * Math.Sin(Math.PI * t) * (1 - 0.3 * t);
-            Compose((int)Math.Round(-dir * off), before, 0, null);
-            Present();
+            PresentDirect((int)Math.Round(-dir * off), before, 0, null);
         });
         Hide();
     }
@@ -453,53 +423,46 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
 
     static double EaseOut(double t) => 1 - Math.Pow(1 - t, 4);
 
-    void EnsureBack()
+    void PresentState()
     {
-        if (back == null && stage.Width > 0 && stage.Height > 0)
-            back = Shot.Blank(stage.Width, stage.Height);
+        int cx = lastCx == int.MinValue ? 0 : lastCx;
+        int nx = lastNx == int.MinValue ? 0 : lastNx;
+        PresentDirect(cx, before, nx, lastSide != 0 ? after : null);
     }
 
-    void Compose(int bx, Shot? b, int ax, Shot? a)
+    void PresentDirect(int bx, Shot? b, int ax, Shot? a)
     {
-        if (back == null) return;
-        int w = back.W, h = back.H;
-
+        if (Handle == IntPtr.Zero || stage.Width <= 0 || stage.Height <= 0) return;
+        int w = stage.Width, h = stage.Height;
         int b0 = b != null ? Math.Clamp(bx, 0, w) : w, b1 = b != null ? Math.Clamp(bx + b.W, 0, w) : w;
         int a0 = a != null ? Math.Clamp(ax, 0, w) : w, a1 = a != null ? Math.Clamp(ax + a.W, 0, w) : w;
 
-        // Paint only the uncovered black strips instead of filling the whole screen every frame.
+        var dc = GetDC(Handle);
         if (b == null && a == null)
         {
-            PatBlt(back.Dc, 0, 0, w, h, BLACKNESS);
+            PatBlt(dc, 0, 0, w, h, BLACKNESS);
         }
         else if (b != null && a == null)
         {
-            if (b0 > 0) PatBlt(back.Dc, 0, 0, b0, h, BLACKNESS);
-            if (b1 < w) PatBlt(back.Dc, b1, 0, w - b1, h, BLACKNESS);
+            if (b0 > 0) PatBlt(dc, 0, 0, b0, h, BLACKNESS);
+            if (b1 < w) PatBlt(dc, b1, 0, w - b1, h, BLACKNESS);
         }
         else if (a != null && b == null)
         {
-            if (a0 > 0) PatBlt(back.Dc, 0, 0, a0, h, BLACKNESS);
-            if (a1 < w) PatBlt(back.Dc, a1, 0, w - a1, h, BLACKNESS);
+            if (a0 > 0) PatBlt(dc, 0, 0, a0, h, BLACKNESS);
+            if (a1 < w) PatBlt(dc, a1, 0, w - a1, h, BLACKNESS);
         }
         else
         {
             int l0 = Math.Min(b0, a0), l1 = l0 == b0 ? b1 : a1;
             int r0 = Math.Max(b0, a0), r1 = r0 == b0 ? b1 : a1;
-            if (l0 > 0) PatBlt(back.Dc, 0, 0, l0, h, BLACKNESS);
-            if (r0 > l1) PatBlt(back.Dc, l1, 0, r0 - l1, h, BLACKNESS);
-            if (r1 < w) PatBlt(back.Dc, r1, 0, w - r1, h, BLACKNESS);
+            if (l0 > 0) PatBlt(dc, 0, 0, l0, h, BLACKNESS);
+            if (r0 > l1) PatBlt(dc, l1, 0, r0 - l1, h, BLACKNESS);
+            if (r1 < w) PatBlt(dc, r1, 0, w - r1, h, BLACKNESS);
         }
 
-        if (b != null && b1 > b0) BitBlt(back.Dc, b0, 0, b1 - b0, Math.Min(h, b.H), b.Dc, b0 - bx, 0, SRCCOPY);
-        if (a != null && a1 > a0) BitBlt(back.Dc, a0, 0, a1 - a0, Math.Min(h, a.H), a.Dc, a0 - ax, 0, SRCCOPY);
-    }
-
-    void Present()
-    {
-        if (back == null || Handle == IntPtr.Zero) return;
-        var dc = GetDC(Handle);
-        BitBlt(dc, 0, 0, back.W, back.H, back.Dc, 0, 0, SRCCOPY);
+        if (b != null && b1 > b0) BitBlt(dc, b0, 0, b1 - b0, Math.Min(h, b.H), b.Dc, b0 - bx, 0, SRCCOPY);
+        if (a != null && a1 > a0) BitBlt(dc, a0, 0, a1 - a0, Math.Min(h, a.H), a.Dc, a0 - ax, 0, SRCCOPY);
         ReleaseDC(Handle, dc);
     }
 
@@ -509,7 +472,6 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         if (ownsAfter) after?.Dispose();
         after = null;
         ownsAfter = true;
-        back?.Dispose(); back = null;
         Unregister(ref curLive);
         Unregister(ref nextLive);
         lastCx = lastNx = lastSide = int.MinValue;
