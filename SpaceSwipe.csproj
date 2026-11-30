@@ -10,11 +10,16 @@
     <ApplicationIcon>assets\SpaceSwipe.ico</ApplicationIcon>
     <AssemblyName>SpaceSwipe</AssemblyName>
     <RootNamespace>SpaceSwipe</RootNamespace>
-    <Version>1.5.0</Version>
+    <Version>1.5.2</Version>
     <Product>SpaceSwipe</Product>
     <Description>macOS-style three-finger swipes between full-screen apps, per monitor, for Windows.</Description>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <!-- Lower memory and idle CPU: no background GC thread, no JIT profiling overhead, and no ICU globalization
+         data (the app uses no culture-specific text handling). -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
   <!-- `dotnet publish -c Release -r win-x64` produces one self-contained SpaceSwipe.exe (no .NET install needed). -->

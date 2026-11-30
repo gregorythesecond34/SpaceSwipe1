@@ -8,6 +8,8 @@ namespace SpaceSwipe;
 /// </summary>
 internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay, Settings settings, Parking parking)
 {
+    Func<IntPtr, (int Left, int Top)?>? homeOf; // created once, not on every swipe
+
     /// <summary>The monitor's spaces at the moment a gesture starts.</summary>
     sealed class Context
     {
@@ -284,6 +286,7 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
                 ? ctx.Mon.Bounds : ctx.Mon.Work;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            overlay.HomeOf = homeOf ??= parking.HomeOf; // lets the overlay place parked windows' previews where they will be
             overlay.BeginLive(stage, ctx.Cur?.Hwnd ?? IntPtr.Zero);
             drag = new DragState { Ctx = ctx, W = stage.Width };
             Log.Write($"{ctx.Mon.Device}: drag over {ctx.Describe()} current={ctx.Ci} ({sw.ElapsedMilliseconds} ms)");
@@ -356,8 +359,10 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
 
             double target = commit ? -d.PreparedDir * travel : 0;
             double remain = Math.Abs(target - o);
-            double ms = Math.Clamp(remain / d.W * 420, 90, 320);
-            if (Math.Abs(v) > 1) ms = Math.Clamp(Math.Min(ms, remain / Math.Abs(v) * 1000 * 1.7), 90, 320);
+            // A cubic ease-out starts at three times distance/time, so a duration of 3 x distance / speed makes the
+            // glide begin at exactly the speed the fingers had when they lifted (no lurch), then settle softly.
+            double ms = Math.Clamp(remain / d.W * 480, 110, 380);
+            if (Math.Abs(v) > 1) ms = Math.Clamp(Math.Min(ms, remain / Math.Abs(v) * 1000 * 3.0), 110, 380);
 
             Log.Write($"drag release offset={o / d.W:P0} v={v / d.W:F2}W/s -> {(commit ? "switch" : "cancel")}");
             overlay.AnimateOffset(o, target, (int)ms, d.PreparedDir);
