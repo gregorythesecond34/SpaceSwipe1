@@ -276,14 +276,16 @@ internal sealed class TouchpadGestures : IDisposable
         double fx = (cx - sx) / width, fy = (cy - sy) / width; // both in touchpad widths
         if (mode == Mode.Pending)
         {
-            double hDead = Math.Min(DeadZone, 0.006);
+            double hDead = Math.Min(DeadZone, 0.0025);
             if (Math.Abs(fx) >= hDead && Math.Abs(fx) > 1.15 * Math.Abs(fy))
             {
                 mode = Mode.Drag;
-                sx = cx; // start from where the drag was recognised, so nothing jumps
                 StartSamples(now);
+                lastValue = fx;
+                samples.Add((now, fx));
                 Log.Write("drag begin");
                 DragBegan?.Invoke();
+                DragMoved?.Invoke(fx);
             }
             else if (now - pendingAtMs >= 40 &&
                      Math.Abs(fy) >= Math.Max(DeadZone * 1.6, 0.032) &&
@@ -299,7 +301,7 @@ internal sealed class TouchpadGestures : IDisposable
             return;
         }
 
-        double v = mode == Mode.Drag ? (lastValue + 0.65 * (fx - lastValue)) : fy;
+        double v = mode == Mode.Drag ? (lastValue + 0.80 * (fx - lastValue)) : fy;
         lastValue = v;
         samples.Add((now, v));
         if (samples.Count > 64) samples.RemoveRange(0, samples.Count - 64);

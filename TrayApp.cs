@@ -154,12 +154,13 @@ internal sealed class Settings
     public int AnimationMs { get; set; } = 300;
     public double SwipeThreshold { get; set; } = 0.10;
     /// <summary>Finger travel (fraction of touchpad width) that moves the screen by one full width.</summary>
-    public double FullSwipeFraction { get; set; } = 0.50;
+    public double FullSwipeFraction { get; set; } = 0.40;
     /// <summary>Release past this fraction of the screen width and the switch completes.</summary>
-    public double CommitFraction { get; set; } = 0.30;
+    public double CommitFraction { get; set; } = 0.25;
     /// <summary>A flick faster than this (screen widths per second) completes the switch.</summary>
-    public double FlickSpeed { get; set; } = 1.0;
-    public double DragDeadZone { get; set; } = 0.02;
+    public double FlickSpeed { get; set; } = 0.8;
+    public double DragDeadZone { get; set; } = 0.003;
+    public int TuningVersion { get; set; } = 2;
     public bool SwipeUpTaskView { get; set; } = true;
     /// <summary>Three-finger swipe up opens SpaceSwipe's per-monitor overview (otherwise Windows Task View).</summary>
     public bool SwipeUpOverview { get; set; } = true;
@@ -192,7 +193,19 @@ internal sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+            {
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+                if (s.TuningVersion < 2)
+                {
+                    if (Math.Abs(s.FullSwipeFraction - 0.50) < 1e-9) s.FullSwipeFraction = 0.40;
+                    if (Math.Abs(s.CommitFraction - 0.30) < 1e-9) s.CommitFraction = 0.25;
+                    if (Math.Abs(s.FlickSpeed - 1.0) < 1e-9) s.FlickSpeed = 0.8;
+                    if (s.DragDeadZone >= 0.01) s.DragDeadZone = 0.003;
+                    s.TuningVersion = 2;
+                    s.Save();
+                }
+                return s;
+            }
         }
         catch (Exception ex) { Log.Write("settings load failed: " + ex.Message); }
         return new Settings();

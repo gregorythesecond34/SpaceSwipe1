@@ -361,6 +361,50 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         });
     }
 
+    /// <summary>Critically-damped spring from current offset and finger velocity to target (zero snap, zero overshoot).</summary>
+    public void AnimateSpring(double from, double to, double velocityPxPerSec, int side)
+    {
+        if (stage.Width <= 0 || (curLive == null && before == null)) return;
+        double dx = from - to;
+        if (Math.Abs(dx) < 0.5)
+        {
+            if (Frame(to, side) && back != null) Present();
+            return;
+        }
+        double maxV = stage.Width * 4.0;
+        double v0 = Math.Clamp(velocityPxPerSec, -maxV, maxV);
+        const double omega = 17.0; // rad/s: settles smoothly in ~280-350ms without bounce
+
+        timeBeginPeriod(1);
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            while (true)
+            {
+                double beforeFlush = sw.Elapsed.TotalMilliseconds;
+                if (DwmFlush() != 0) Thread.Sleep(8);
+                else
+                {
+                    double flushMs = sw.Elapsed.TotalMilliseconds - beforeFlush;
+                    if (flushMs < 0.4) Thread.Sleep(8);
+                }
+                double t = sw.Elapsed.TotalSeconds;
+                double exp = Math.Exp(-omega * t);
+                double c = v0 + omega * dx;
+                double pos = to + (dx + c * t) * exp;
+                double vel = (v0 - omega * c * t) * exp;
+
+                bool done = t >= 0.45 || (t >= 0.05 && Math.Abs(pos - to) < 0.75 && Math.Abs(vel) < 15.0);
+                if (Frame(done ? to : pos, side) && back != null) Present();
+                if (done) break;
+            }
+        }
+        finally
+        {
+            timeEndPeriod(1);
+        }
+    }
+
     /// <summary>Rubber-band nudge when there is no space in that direction.</summary>
     public void Bounce(RECT r, int dir)
     {
@@ -394,7 +438,7 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
                 else
                 {
                     double flushMs = sw.Elapsed.TotalMilliseconds - beforeFlush;
-                    if (flushMs < 3.0) Thread.Sleep(Math.Max(1, 8 - (int)flushMs));
+                    if (flushMs < 0.4) Thread.Sleep(8);
                 }
                 double t = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / Math.Max(1, durationMs));
                 frame(t);
@@ -447,8 +491,8 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
             if (r1 < w) PatBlt(back.Dc, r1, 0, w - r1, h, BLACKNESS);
         }
 
-        if (b != null) BitBlt(back.Dc, bx, 0, b.W, b.H, b.Dc, 0, 0, SRCCOPY);
-        if (a != null) BitBlt(back.Dc, ax, 0, a.W, a.H, a.Dc, 0, 0, SRCCOPY);
+        if (b != null && b1 > b0) BitBlt(back.Dc, b0, 0, b1 - b0, Math.Min(h, b.H), b.Dc, b0 - bx, 0, SRCCOPY);
+        if (a != null && a1 > a0) BitBlt(back.Dc, a0, 0, a1 - a0, Math.Min(h, a.H), a.Dc, a0 - ax, 0, SRCCOPY);
     }
 
     void Present()

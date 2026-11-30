@@ -19,7 +19,6 @@ internal sealed record MonitorDesc(IntPtr Handle, string Device, RECT Bounds, RE
 internal sealed class WindowTracker
 {
     readonly Dictionary<string, List<IntPtr>> rings = new();
-    readonly Dictionary<IntPtr, string> lastMonitor = new();
 
     public HashSet<IntPtr> OwnWindows { get; } = new();
 
@@ -151,10 +150,8 @@ internal sealed class WindowTracker
             var w = list[i];
             if (!rings.TryGetValue(w.Monitor, out var ring)) rings[w.Monitor] = ring = new List<IntPtr>();
             if (!ring.Contains(w.Hwnd)) ring.Add(w.Hwnd);
-            lastMonitor[w.Hwnd] = w.Monitor;
         }
 
-        foreach (var h in lastMonitor.Keys.Where(h => !IsWindow(h)).ToList()) lastMonitor.Remove(h);
         return list;
     }
 
