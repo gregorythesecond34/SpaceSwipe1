@@ -51,6 +51,7 @@ internal sealed class ThreeFingerDrag
 
     /// <summary>True while the button is held for a drag (including the short wait after lifting).</summary>
     public bool Active => state is State.Dragging or State.Lifted;
+    public bool IsArmed => state == State.Armed;
 
     /// <summary>One touchpad frame: the number of fingers down and their centroid (touchpad units).</summary>
     public void OnFrame(int fingers, double cx, double cy, double padWidth, double padWidthMm)

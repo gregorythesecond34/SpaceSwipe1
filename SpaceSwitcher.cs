@@ -8,8 +8,6 @@ namespace SpaceSwipe;
 /// </summary>
 internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay, Settings settings, Parking parking)
 {
-    Func<IntPtr, (int Left, int Top)?>? homeOf; // created once, not on every swipe
-
     /// <summary>The monitor's spaces at the moment a gesture starts.</summary>
     sealed class Context
     {
@@ -234,6 +232,7 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
         parkedNow = new List<IntPtr>();
         if (target == IntPtr.Zero)
         {
+            parking.SuppressUnpark(400);
             foreach (var w in ctx.Present.Values.Where(w => w.IsShowing).OrderBy(w => w.Z))
             {
                 parking.Park(w.Hwnd, ctx.Mon.Device);
@@ -285,11 +284,10 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
                         ctx.Space(ctx.Ci + 1)?.Kind == WinKind.FullScreen
                 ? ctx.Mon.Bounds : ctx.Mon.Work;
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            overlay.HomeOf = homeOf ??= parking.HomeOf; // lets the overlay place parked windows' previews where they will be
-            overlay.BeginLive(stage, ctx.Cur?.Hwnd ?? IntPtr.Zero);
+            IntPtr curHwnd = ctx.Cur?.Hwnd ?? IntPtr.Zero;
+            RECT? curRect = curHwnd != IntPtr.Zero && parking.TryGetOriginalRect(curHwnd, out var pr) ? pr : null;
+            overlay.BeginLive(stage, curHwnd, curRect);
             drag = new DragState { Ctx = ctx, W = stage.Width };
-            Log.Write($"{ctx.Mon.Device}: drag over {ctx.Describe()} current={ctx.Ci} ({sw.ElapsedMilliseconds} ms)");
         }
         catch (Exception ex)
         {
@@ -359,22 +357,17 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
 
             double target = commit ? -d.PreparedDir * travel : 0;
             double remain = Math.Abs(target - o);
-            // A cubic ease-out starts at three times distance/time, so a duration of 3 x distance / speed makes the
-            // glide begin at exactly the speed the fingers had when they lifted (no lurch), then settle softly.
-            double ms = Math.Clamp(remain / d.W * 480, 110, 380);
-            if (Math.Abs(v) > 1) ms = Math.Clamp(Math.Min(ms, remain / Math.Abs(v) * 1000 * 3.0), 110, 380);
+            double ms = Math.Clamp(remain / d.W * 380, 65, 300);
+            if (Math.Abs(v) > 1) ms = Math.Clamp(Math.Min(ms, remain / Math.Abs(v) * 1000 * 1.6), 65, 300);
 
-            Log.Write($"drag release offset={o / d.W:P0} v={v / d.W:F2}W/s -> {(commit ? "switch" : "cancel")}");
             overlay.AnimateOffset(o, target, (int)ms, d.PreparedDir);
             if (commit && d.Prep is { } p)
             {
                 // Now do the real switch, behind the final frame (which already shows the target exactly).
-                var sw = System.Diagnostics.Stopwatch.StartNew();
                 SwitchTo(d.Ctx, p.Target, out _);
                 DwmFlush();
                 DwmFlush();
                 if (p.Target == IntPtr.Zero) { Thread.Sleep(15); DwmFlush(); } // the desktop needs a frame to appear
-                Log.Write($"switched after release in {sw.ElapsedMilliseconds} ms");
             }
         }
         catch (Exception ex)
@@ -408,20 +401,19 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
     /// </summary>
     void Prepare(DragState d, int dir)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
         var t = d.Ctx.Spaces[d.Ctx.Ci + dir];
         var p = new Prepared { Target = t, PriorForeground = GetForegroundWindow() };
-        string how;
-        if (t != IntPtr.Zero && overlay.SetAfterLive(t))
+        RECT? targetRect = t != IntPtr.Zero && parking.TryGetOriginalRect(t, out var pr) ? pr : null;
+        if (t != IntPtr.Zero && overlay.SetAfterLive(t, targetRect))
         {
-            how = "live";
+            // live preview ready
         }
         else if (t == IntPtr.Zero)
         {
             // Cached look of this monitor's desktop, or photograph it once (apps parked for an instant, behind the overlay).
-            var shot = DesktopCache.CopyOf(d.Ctx.Mon.Device) ?? CaptureDesktop(d.Ctx.Mon);
-            if (shot != null) overlay.SetAfterImage(shot);
-            how = "desktop picture";
+            var cached = DesktopCache.Borrow(d.Ctx.Mon.Device);
+            if (cached != null) overlay.SetAfterImage(cached, takeOwnership: false);
+            else if (CaptureDesktop(d.Ctx.Mon) is { } shot) overlay.SetAfterImage(shot, takeOwnership: true);
         }
         else
         {
@@ -430,11 +422,9 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
             p.SwitchedUnderneath = true;
             WaitForRepaint();
             overlay.SetAfterImage(Shot.Capture(overlay.StageRect));
-            how = "switched + snapshot";
         }
         d.Prep = p;
         d.PreparedDir = dir;
-        Log.Write($"prepared {(t == IntPtr.Zero ? "Desktop" : Short(d.Ctx.Present[t].Title))} ({how}, {sw.ElapsedMilliseconds} ms)");
     }
 
     /// <summary>Undo <see cref="Prepare"/>.</summary>

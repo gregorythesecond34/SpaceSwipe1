@@ -176,6 +176,8 @@ internal static class Native
     }
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+    [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint uPeriod);
+    [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint uPeriod);
     [DllImport("dwmapi.dll")] public static extern int DwmRegisterThumbnail(IntPtr dest, IntPtr src, out IntPtr thumb);
     [DllImport("dwmapi.dll")] public static extern int DwmUnregisterThumbnail(IntPtr thumb);
     [DllImport("dwmapi.dll")] public static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref DWM_THUMBNAIL_PROPERTIES props);
@@ -213,16 +215,19 @@ internal static class Native
     public static long Style(IntPtr h) => GetWindowLongPtr(h, GWL_STYLE).ToInt64();
     public static long ExStyle(IntPtr h) => GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64();
 
+    [ThreadStatic] static StringBuilder? tlsSb;
+    static StringBuilder SharedSb() { var sb = tlsSb ??= new StringBuilder(256); sb.Clear(); return sb; }
+
     public static string ClassOf(IntPtr h)
     {
-        var sb = new StringBuilder(256);
+        var sb = SharedSb();
         GetClassName(h, sb, sb.Capacity);
         return sb.ToString();
     }
 
     public static string TitleOf(IntPtr h)
     {
-        var sb = new StringBuilder(256);
+        var sb = SharedSb();
         GetWindowText(h, sb, sb.Capacity);
         return sb.ToString();
     }

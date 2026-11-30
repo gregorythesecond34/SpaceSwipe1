@@ -8,7 +8,7 @@ namespace SpaceSwipe;
 /// Reads raw Precision Touchpad reports (HID digitizer, usage page 0x0D / usage 0x05)
 /// and detects three-finger swipes. Works in the background via RIDEV_INPUTSINK.
 /// </summary>
-internal sealed class TouchpadGestures
+internal sealed class TouchpadGestures : IDisposable
 {
     sealed class Device
     {
@@ -27,33 +27,16 @@ internal sealed class TouchpadGestures
     readonly List<Contact> frame = new();
     readonly ushort[] usageBuf = new ushort[32];
     readonly List<(long T, double Fx)> samples = new();
-    // Raw input arrives for every touchpad report (a hundred or more a second, even for ordinary pointer movement),
-    // so the buffers are kept and reused instead of allocating new ones each time.
-    IntPtr rawBuf;
-    int rawCap;
-    byte[]? reportBuf;
+    byte[] reportBuf = Array.Empty<byte>();
+    IntPtr rawBuf = IntPtr.Zero;
+    int rawBufSize;
     int expected;
     Mode mode;
     double sx, sy, lastValue;
-    long lastFrameMs, landedMs;
-
-    /// <summary>Fingers that have just landed wobble a little; vertical gestures are not recognised until they settle.</summary>
-    const int SettleMs = 30;
+    long lastFrameMs, pendingAtMs;
 
     /// <summary>Movement before a drag starts, as a fraction of the touchpad width.</summary>
     public double DeadZone { get; set; } = 0.02;
-
-    /// <summary>
-    /// Movement before a vertical drag starts. Deliberately larger than <see cref="DeadZone"/>: sideways swipes
-    /// always drift up or down a little, and that drift must never start a vertical (overview) gesture.
-    /// </summary>
-    public double VerticalDeadZone => Math.Max(DeadZone * 2.0, 0.03);
-
-    /// <summary>
-    /// True while something needs <see cref="CheckTimeout"/> to be called regularly (a drag in progress, or a
-    /// three-finger drag that is held or waiting to be released). The caller can stop its timer otherwise.
-    /// </summary>
-    public bool NeedsTick => mode is Mode.Drag or Mode.VDrag || (FingerDrag?.Active ?? false);
     public bool LogFrames { get; set; }
 
     /// <summary>How long the touch report being handled waited in the message queue (diagnostics).</summary>
@@ -93,30 +76,32 @@ internal sealed class TouchpadGestures
         uint size = 0;
         GetRawInputData(lParam, RID_INPUT, IntPtr.Zero, ref size, headerSize);
         if (size == 0) return;
-        if ((int)size > rawCap)
+
+        if (size > rawBufSize)
         {
             if (rawBuf != IntPtr.Zero) Marshal.FreeHGlobal(rawBuf);
             rawBuf = Marshal.AllocHGlobal((int)size);
-            rawCap = (int)size;
+            rawBufSize = (int)size;
         }
-        IntPtr buf = rawBuf;
+
         try
         {
-            if (GetRawInputData(lParam, RID_INPUT, buf, ref size, headerSize) != size) return;
-            var header = Marshal.PtrToStructure<RAWINPUTHEADER>(buf);
+            if (GetRawInputData(lParam, RID_INPUT, rawBuf, ref size, headerSize) != size) return;
+            var header = Marshal.PtrToStructure<RAWINPUTHEADER>(rawBuf);
             if (header.dwType != RIM_TYPEHID) return;
             var dev = GetDevice(header.hDevice);
             if (dev == null) return;
 
             int off = (int)headerSize;
-            int sizeHid = Marshal.ReadInt32(buf, off);
-            int count = Marshal.ReadInt32(buf, off + 4);
+            int sizeHid = Marshal.ReadInt32(rawBuf, off);
+            int count = Marshal.ReadInt32(rawBuf, off + 4);
             if (sizeHid <= 0 || count <= 0) return;
-            if (reportBuf == null || reportBuf.Length != sizeHid) reportBuf = new byte[sizeHid];
+
+            if (reportBuf.Length < sizeHid) reportBuf = new byte[sizeHid];
             for (int i = 0; i < count; i++)
             {
-                Marshal.Copy(buf + off + 8 + i * sizeHid, reportBuf, 0, sizeHid);
-                Process(dev, reportBuf);
+                Marshal.Copy(rawBuf + off + 8 + i * sizeHid, reportBuf, 0, sizeHid);
+                Process(dev, reportBuf, (uint)sizeHid);
             }
         }
         catch (Exception ex)
@@ -199,9 +184,8 @@ internal sealed class TouchpadGestures
         return dev.FingerLinks.Count > 0 && dev.XMax > dev.XMin ? dev : null;
     }
 
-    void Process(Device d, byte[] r)
+    void Process(Device d, byte[] r, uint len)
     {
-        uint len = (uint)r.Length;
         int cc = -1;
         if (d.CountLink >= 0 &&
             HidP_GetUsageValue(HidP_Input, 0x0D, (ushort)d.CountLink, 0x54, out uint v, d.Preparsed, r, len) == HIDP_STATUS_SUCCESS)
@@ -229,6 +213,8 @@ internal sealed class TouchpadGestures
             expected = 0;
         }
     }
+
+    public bool NeedsTimeout => mode is Mode.Pending or Mode.Drag or Mode.VDrag || (FingerDrag?.Active ?? false) || (FingerDrag?.IsArmed ?? false);
 
     /// <summary>Called on a timer: ends a drag if the touchpad stopped sending frames.</summary>
     public void CheckTimeout()
@@ -283,14 +269,15 @@ internal sealed class TouchpadGestures
         {
             mode = Mode.Pending;
             sx = cx; sy = cy;
-            landedMs = now;
+            pendingAtMs = now;
             return;
         }
 
         double fx = (cx - sx) / width, fy = (cy - sy) / width; // both in touchpad widths
         if (mode == Mode.Pending)
         {
-            if (Math.Abs(fx) >= DeadZone && Math.Abs(fx) > 1.2 * Math.Abs(fy))
+            double hDead = Math.Min(DeadZone, 0.006);
+            if (Math.Abs(fx) >= hDead && Math.Abs(fx) > 1.15 * Math.Abs(fy))
             {
                 mode = Mode.Drag;
                 sx = cx; // start from where the drag was recognised, so nothing jumps
@@ -298,10 +285,9 @@ internal sealed class TouchpadGestures
                 Log.Write("drag begin");
                 DragBegan?.Invoke();
             }
-            // Vertical needs clearly more travel, a clearly vertical direction, and settled fingers. From here on
-            // a horizontal drag only ever reads the X axis, so up/down finger movement cannot move anything.
-            else if (now - landedMs >= SettleMs &&
-                     Math.Abs(fy) >= VerticalDeadZone && Math.Abs(fy) > 1.6 * Math.Abs(fx))
+            else if (now - pendingAtMs >= 40 &&
+                     Math.Abs(fy) >= Math.Max(DeadZone * 1.6, 0.032) &&
+                     Math.Abs(fy) > 1.6 * Math.Abs(fx))
             {
                 mode = Mode.VDrag;
                 bool up = fy < 0;
@@ -313,7 +299,7 @@ internal sealed class TouchpadGestures
             return;
         }
 
-        double v = mode == Mode.Drag ? fx : fy;
+        double v = mode == Mode.Drag ? (lastValue + 0.65 * (fx - lastValue)) : fy;
         lastValue = v;
         samples.Add((now, v));
         if (samples.Count > 64) samples.RemoveRange(0, samples.Count - 64);
@@ -342,5 +328,13 @@ internal sealed class TouchpadGestures
         Log.Write($"{(vertical ? "vertical " : "")}drag end travel={lastValue:F3} v={v:F2}/s");
         if (vertical) VDragEnded?.Invoke(lastValue, v);
         else DragEnded?.Invoke(lastValue, v);
+    }
+
+    public void Dispose()
+    {
+        if (rawBuf != IntPtr.Zero) { Marshal.FreeHGlobal(rawBuf); rawBuf = IntPtr.Zero; rawBufSize = 0; }
+        foreach (var d in devices.Values)
+            if (d != null && d.Preparsed != IntPtr.Zero) { Marshal.FreeHGlobal(d.Preparsed); d.Preparsed = IntPtr.Zero; }
+        devices.Clear();
     }
 }

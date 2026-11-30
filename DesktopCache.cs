@@ -8,6 +8,9 @@ internal static class DesktopCache
 {
     static readonly Dictionary<string, Shot> shots = new();
 
+    /// <summary>Borrow the cached desktop shot without copying (caller must not dispose it).</summary>
+    public static Shot? Borrow(string device) => shots.TryGetValue(device, out var s) ? s : null;
+
     /// <summary>A private copy of the cached desktop for this monitor, or null.</summary>
     public static Shot? CopyOf(string device)
     {

@@ -154,17 +154,12 @@ internal sealed class Settings
     public int AnimationMs { get; set; } = 300;
     public double SwipeThreshold { get; set; } = 0.10;
     /// <summary>Finger travel (fraction of touchpad width) that moves the screen by one full width.</summary>
-    public double FullSwipeFraction { get; set; } = 0.40;
+    public double FullSwipeFraction { get; set; } = 0.50;
     /// <summary>Release past this fraction of the screen width and the switch completes.</summary>
-    public double CommitFraction { get; set; } = 0.25;
+    public double CommitFraction { get; set; } = 0.30;
     /// <summary>A flick faster than this (screen widths per second) completes the switch.</summary>
-    public double FlickSpeed { get; set; } = 0.8;
-    public double DragDeadZone { get; set; } = 0.014;
-    /// <summary>
-    /// Which generation of tuned defaults this file has been through. Older settings files still hold the
-    /// previous, less sensitive defaults; <see cref="MigrateTuning"/> moves those (and only those) to the new ones.
-    /// </summary>
-    public int TuningVersion { get; set; }
+    public double FlickSpeed { get; set; } = 1.0;
+    public double DragDeadZone { get; set; } = 0.02;
     public bool SwipeUpTaskView { get; set; } = true;
     /// <summary>Three-finger swipe up opens SpaceSwipe's per-monitor overview (otherwise Windows Task View).</summary>
     public bool SwipeUpOverview { get; set; } = true;
@@ -197,27 +192,10 @@ internal sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-            {
-                var loaded = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
-                loaded.MigrateTuning();
-                return loaded;
-            }
+                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
         }
         catch (Exception ex) { Log.Write("settings load failed: " + ex.Message); }
         return new Settings();
-    }
-
-    static bool Same(double a, double b) => Math.Abs(a - b) < 1e-9;
-
-    /// <summary>Older default values become the newer, more sensitive ones; anything the user changed is left alone.</summary>
-    void MigrateTuning()
-    {
-        if (TuningVersion >= 1) return;
-        if (Same(FullSwipeFraction, 0.50)) FullSwipeFraction = 0.40;
-        if (Same(CommitFraction, 0.30)) CommitFraction = 0.25;
-        if (Same(FlickSpeed, 1.0)) FlickSpeed = 0.8;
-        if (Same(DragDeadZone, 0.02)) DragDeadZone = 0.014;
-        TuningVersion = 1;
     }
 
     public void Save()
@@ -238,52 +216,16 @@ internal static class Log
     public static string FilePath => Path.Combine(Dir, "log.txt");
     static readonly object Gate = new();
 
-    // Lines are queued and written in batches on a pool thread, so logging never stalls the UI thread
-    // (which is also the thread that follows the fingers) with disk access.
-    static readonly System.Collections.Concurrent.ConcurrentQueue<string> pending = new();
-    static int draining;
-
-    static Log() => AppDomain.CurrentDomain.ProcessExit += (_, _) => Drain();
-
     public static void Write(string line)
-    {
-        try
-        {
-            pending.Enqueue($"{DateTime.Now:HH:mm:ss.fff} {line}{Environment.NewLine}");
-            if (Interlocked.CompareExchange(ref draining, 1, 0) == 0)
-                ThreadPool.UnsafeQueueUserWorkItem(_ => Worker(), null);
-        }
-        catch { /* logging must never break the app */ }
-    }
-
-    static void Worker()
-    {
-        do
-        {
-            Thread.Sleep(100); // let a burst of lines gather into one write
-            Drain();
-            Volatile.Write(ref draining, 0);
-        }
-        while (!pending.IsEmpty && Interlocked.CompareExchange(ref draining, 1, 0) == 0);
-    }
-
-    /// <summary>Write everything queued so far, now (used before a crash can end the process).</summary>
-    public static void Flush() => Drain();
-
-    /// <summary>Write everything queued so far (also runs when the process exits).</summary>
-    static void Drain()
     {
         try
         {
             lock (Gate)
             {
-                var sb = new System.Text.StringBuilder();
-                while (pending.TryDequeue(out var l)) sb.Append(l);
-                if (sb.Length == 0) return;
                 Directory.CreateDirectory(Dir);
                 var fi = new FileInfo(FilePath);
                 if (fi.Exists && fi.Length > 1_000_000) fi.Delete();
-                File.AppendAllText(FilePath, sb.ToString());
+                File.AppendAllText(FilePath, $"{DateTime.Now:HH:mm:ss.fff} {line}{Environment.NewLine}");
             }
         }
         catch { /* logging must never break the app */ }
@@ -351,18 +293,17 @@ internal sealed class TrayContext : ApplicationContext
             Log.Write("unhandled: " + e.ExceptionObject);
             try { fingerDrag.Cancel(); } catch { }
             try { parking.UnparkAll(); } catch { }
-            Log.Flush(); // the process may be about to end
         };
         Application.ThreadException += (_, e) =>
         {
             Log.Write("ui exception: " + e.Exception);
             try { fingerDrag.Cancel(); } catch { }
             try { parking.UnparkAll(); } catch { }
-            Log.Flush();
         };
         tracker.OwnWindows.Add(overlay.Handle);
         tracker.OwnWindows.Add(msg.Handle);
         tracker.Parking = parking;
+        parking.FallbackWindow = mon => tracker.TopWindowOn(mon);
         switcher = new SpaceSwitcher(tracker, overlay, settings, parking) { Suspended = () => overview != null };
 
         gestures.DeadZone = settings.DragDeadZone;
@@ -377,11 +318,10 @@ internal sealed class TrayContext : ApplicationContext
         gestures.DragMoved += switcher.DragMove;
         gestures.DragEnded += switcher.DragEnd;
         msg.Handler = OnMessage;
-        // The timer only runs while a drag is in progress (it used to tick 20 times a second forever, even idle).
         touchTimer.Tick += (_, _) =>
         {
             gestures.CheckTimeout();
-            if (!gestures.NeedsTick) touchTimer.Stop();
+            if (!gestures.NeedsTimeout) touchTimer.Stop();
         };
 
         bool raw = gestures.Register(msg.Handle);
@@ -433,7 +373,7 @@ internal sealed class TrayContext : ApplicationContext
             case WM_INPUT:
                 TouchpadGestures.InputDelayMs = unchecked(Environment.TickCount - GetMessageTime()); // time spent queued
                 gestures.OnWmInput(m.LParam);
-                if (!touchTimer.Enabled && gestures.NeedsTick) touchTimer.Start();
+                if (gestures.NeedsTimeout && !touchTimer.Enabled) touchTimer.Start();
                 break;
             case WM_HOTKEY:
                 switch ((int)m.WParam)
@@ -646,6 +586,7 @@ internal sealed class TrayContext : ApplicationContext
         UnregisterHotKey(msg.Handle, HK_OVERVIEW);
         overview?.Close();
         overlay.Dispose();
+        gestures.Dispose();
         parking.Dispose(); // puts every parked window back on screen
         msg.DestroyHandle();
         base.ExitThreadCore();
