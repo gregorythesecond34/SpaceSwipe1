@@ -33,7 +33,7 @@ internal sealed class TouchpadGestures : IDisposable
     int expected;
     Mode mode;
     double sx, sy, lastValue;
-    long lastFrameMs, pendingAtMs;
+    long lastFrameMs, pendingAtMs, dragDropMs;
 
     /// <summary>Movement before a drag starts, as a fraction of the touchpad width.</summary>
     public double DeadZone { get; set; } = 0.02;
@@ -214,17 +214,25 @@ internal sealed class TouchpadGestures : IDisposable
         }
     }
 
-    public bool NeedsTimeout => mode is Mode.Pending or Mode.Drag or Mode.VDrag || (FingerDrag?.Active ?? false) || (FingerDrag?.IsArmed ?? false);
+    public bool NeedsTimeout => mode is Mode.Pending or Mode.Drag or Mode.VDrag || dragDropMs != 0 || (FingerDrag?.Active ?? false) || (FingerDrag?.IsArmed ?? false);
 
     /// <summary>Called on a timer: ends a drag if the touchpad stopped sending frames.</summary>
     public void CheckTimeout()
     {
         FingerDrag?.Tick();
-        if (mode is Mode.Drag or Mode.VDrag && Environment.TickCount64 - lastFrameMs > 300)
+        long now = Environment.TickCount64;
+        if (mode == Mode.Drag && dragDropMs != 0 && now - dragDropMs >= 25)
+        {
+            dragDropMs = 0;
+            EndDrag();
+            mode = Mode.Idle;
+        }
+        else if (mode is Mode.Drag or Mode.VDrag && now - lastFrameMs > 300)
         {
             Log.Write("drag timed out (no touch frames)");
+            dragDropMs = 0;
             EndDrag();
-            mode = Mode.Done;
+            mode = Mode.Idle;
         }
     }
 
@@ -250,17 +258,26 @@ internal sealed class TouchpadGestures : IDisposable
 
         if (n == 0)
         {
+            dragDropMs = 0;
             if (mode is Mode.Drag or Mode.VDrag) EndDrag();
             mode = Mode.Idle;
             return;
         }
         if (n != SwipeFingers)
         {
+            // Brief 1-finger contact flicker while holding 1 finger and swiping with 2: wait 25ms before ending.
+            if (mode == Mode.Drag && n == SwipeFingers - 1)
+            {
+                if (dragDropMs == 0) dragDropMs = now;
+                if (now - dragDropMs < 25) return;
+            }
+            dragDropMs = 0;
             if (mode is Mode.Drag or Mode.VDrag) EndDrag();
-            // Fewer fingers while still landing: wait. More fingers, or a finished gesture: wait for a full lift.
-            mode = n > SwipeFingers || mode is Mode.Drag or Mode.VDrag or Mode.Done ? Mode.Done : Mode.Idle;
+            // Allow swiping again with 2 fingers while 1 finger stays held down; only lock out when > SwipeFingers.
+            mode = n > SwipeFingers ? Mode.Done : Mode.Idle;
             return;
         }
+        dragDropMs = 0;
         if (mode == Mode.Done) return;
 
         cx /= n; cy /= n;
