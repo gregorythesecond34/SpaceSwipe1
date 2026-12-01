@@ -23,6 +23,9 @@ internal sealed class Parking : IDisposable
     /// <summary>Returns the topmost ordinary window on the given monitor when a parked window must stay hidden.</summary>
     public Func<string, IntPtr>? FallbackWindow { get; set; }
 
+    /// <summary>Called when a parked window is intentionally activated (e.g. taskbar click); should unpark and switch to it.</summary>
+    public Action<IntPtr>? OnIntentionalActivate { get; set; }
+
     static string StatePath => Path.Combine(Log.Dir, "parked.json");
 
     public Parking()
@@ -119,10 +122,13 @@ internal sealed class Parking : IDisposable
                 return;
             }
 
-            // Activated intentionally via Alt+Tab / taskbar / Task View: bring it back on screen.
-            Log.Write("parked window activated: unparking");
-            Unpark(h);
+            // Activated intentionally via Alt+Tab / taskbar / Task View: slide smoothly to it if possible.
+            Log.Write("parked window activated: switching");
             lastForeground = h;
+            if (OnIntentionalActivate != null && !IsIconic(h))
+                OnIntentionalActivate(h);
+            else
+                Unpark(h);
             return;
         }
 

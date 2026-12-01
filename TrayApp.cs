@@ -318,6 +318,7 @@ internal sealed class TrayContext : ApplicationContext
         tracker.Parking = parking;
         parking.FallbackWindow = mon => tracker.TopWindowOn(mon);
         switcher = new SpaceSwitcher(tracker, overlay, settings, parking) { Suspended = () => overview != null };
+        parking.OnIntentionalActivate = h => switcher.SlideToSpace(h);
 
         gestures.DeadZone = settings.DragDeadZone;
         gestures.FingerDrag = fingerDrag;

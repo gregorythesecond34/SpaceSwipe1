@@ -189,6 +189,89 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
 
     public void Navigate(int dir) => Go(dir, toDesktop: false);
 
+    bool sliding;
+
+    /// <summary>Smoothly slide to a parked app that was clicked on the taskbar or chosen via Alt+Tab.</summary>
+    public void SlideToSpace(IntPtr target)
+    {
+        if (sliding || drag != null || !settings.Animate || (Suspended?.Invoke() ?? false) ||
+            !IsWindow(target) || IsIconic(target))
+        {
+            parking.Unpark(target);
+            Focus(target);
+            return;
+        }
+
+        sliding = true;
+        try
+        {
+            var mon = WindowTracker.GetMonitor(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST));
+            if (parking.MonitorOf(target) is { } parkedMon)
+            {
+                // Parked windows sit below all monitors; look up the monitor they belong to.
+                var curMon = WindowTracker.MonitorAtCursor();
+                if (curMon.Device == parkedMon) mon = curMon;
+                else
+                {
+                    foreach (var scr in Screen.AllScreens)
+                    {
+                        if (scr.DeviceName.Equals(parkedMon, StringComparison.OrdinalIgnoreCase))
+                        {
+                            mon = WindowTracker.GetMonitor(MonitorFromPoint(new POINT { X = scr.Bounds.Left + 10, Y = scr.Bounds.Top + 10 }, MONITOR_DEFAULTTONEAREST));
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (settings.DisabledMonitors.Count > 0 && settings.DisabledMonitors.Contains(DisplayInfo.StableId(mon.Device)))
+            {
+                parking.Unpark(target);
+                Focus(target);
+                return;
+            }
+
+            var ctx = Context.Capture(tracker, mon);
+            int ti = ctx.Spaces.IndexOf(target);
+            if (ti <= 0)
+            {
+                parking.Unpark(target);
+                Focus(target);
+                return;
+            }
+
+            if (ctx.Ci == 0)
+                DesktopCache.Set(ctx.Mon.Device, Shot.Capture(ctx.Mon.Work));
+
+            var stage = ctx.Cur?.Kind == WinKind.FullScreen || ctx.Space(ti)?.Kind == WinKind.FullScreen
+                ? ctx.Mon.Bounds : ctx.Mon.Work;
+            IntPtr curHwnd = ctx.Cur?.Hwnd ?? IntPtr.Zero;
+            RECT? curRect = curHwnd != IntPtr.Zero && parking.TryGetOriginalRect(curHwnd, out var pr) ? pr : null;
+            RECT? targetRect = parking.TryGetOriginalRect(target, out var tpr) ? tpr : null;
+
+            overlay.BeginLive(stage, curHwnd, curRect);
+            int dir = ti > ctx.Ci ? 1 : -1;
+            if (overlay.SetAfterLive(target, targetRect))
+                overlay.AnimateSpring(0, -dir * overlay.Travel, -stage.Width * 1.1 * dir, dir, 13.5);
+
+            parking.Unpark(target);
+            Focus(target);
+            DwmFlush();
+            DwmFlush();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("slide to space failed: " + ex);
+            parking.Unpark(target);
+            Focus(target);
+        }
+        finally
+        {
+            overlay.Hide();
+            sliding = false;
+        }
+    }
+
     public void GoDesktop() => Go(-1, toDesktop: true);
 
     void Go(int dir, bool toDesktop)
@@ -281,8 +364,6 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
         try
         {
             var ctx = Context.Capture(tracker);
-            if (ctx.Ci == 0)
-                DesktopCache.Set(ctx.Mon.Device, Shot.Capture(ctx.Mon.Work));
             // Full-screen (taskbar-covering) neighbours need the whole monitor as the stage.
             var stage = ctx.Cur?.Kind == WinKind.FullScreen ||
                         ctx.Space(ctx.Ci - 1)?.Kind == WinKind.FullScreen ||
@@ -292,6 +373,20 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
             IntPtr curHwnd = ctx.Cur?.Hwnd ?? IntPtr.Zero;
             RECT? curRect = curHwnd != IntPtr.Zero && parking.TryGetOriginalRect(curHwnd, out var pr) ? pr : null;
             overlay.BeginLive(stage, curHwnd, curRect);
+            if (ctx.Ci == 0)
+            {
+                if (overlay.Before is { } b && stage.Left == ctx.Mon.Work.Left && stage.Top == ctx.Mon.Work.Top &&
+                    stage.Width == ctx.Mon.Work.Width && stage.Height == ctx.Mon.Work.Height)
+                {
+                    var copy = Shot.Blank(b.W, b.H);
+                    BitBlt(copy.Dc, 0, 0, b.W, b.H, b.Dc, 0, 0, SRCCOPY);
+                    DesktopCache.Set(ctx.Mon.Device, copy);
+                }
+                else
+                {
+                    DesktopCache.Set(ctx.Mon.Device, Shot.Capture(ctx.Mon.Work));
+                }
+            }
             drag = new DragState { Ctx = ctx, W = stage.Width };
         }
         catch (Exception ex)
