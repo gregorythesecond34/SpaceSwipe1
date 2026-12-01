@@ -283,7 +283,7 @@ internal sealed class MessageWindow : NativeWindow
 internal sealed class TrayContext : ApplicationContext
 {
     const int HK_PREV = 1, HK_NEXT = 2, HK_DESKTOP = 3, HK_OVERVIEW = 4;
-    const int WM_EXIT_REQUEST = WM_APP + 2, WM_SHOW_SETTINGS = WM_APP + 3;
+    const int WM_EXIT_REQUEST = WM_APP + 2, WM_SHOW_SETTINGS = WM_APP + 3, WM_SLIDE_TO_SPACE = WM_APP + 4;
 
     readonly Settings settings;
     readonly WindowTracker tracker = new();
@@ -318,6 +318,7 @@ internal sealed class TrayContext : ApplicationContext
         tracker.Parking = parking;
         parking.FallbackWindow = mon => tracker.TopWindowOn(mon);
         switcher = new SpaceSwitcher(tracker, overlay, settings, parking) { Suspended = () => overview != null };
+        parking.OnIntentionalActivate = h => PostMessage(msg.Handle, WM_SLIDE_TO_SPACE, h, IntPtr.Zero);
         parking.OnIntentionalActivate = h => switcher.SlideToSpace(h);
 
         gestures.DeadZone = settings.DragDeadZone;
@@ -403,6 +404,9 @@ internal sealed class TrayContext : ApplicationContext
                 break;
             case WM_SHOW_SETTINGS:
                 ShowSettings();
+                break;
+            case WM_SLIDE_TO_SPACE:
+                switcher.SlideToSpace(m.WParam);
                 break;
             case WM_DISPLAYCHANGE:
                 // Monitors changed (e.g. a KVM switch): put parked windows back and let Windows rearrange them.

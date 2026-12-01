@@ -71,6 +71,7 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
 {
     Shot? before, after;
     bool ownsAfter = true;
+    bool surfaceHasPicture;
     RECT stage;
     int lastCx = int.MinValue, lastNx = int.MinValue, lastSide = int.MinValue;
 
@@ -185,8 +186,8 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
             // DWM thumbnail source coordinates start at the window's real top-left corner, so crop to the visible stage.
             int cl = Math.Max(0, stage.Left - wr.Left);
             int ct = Math.Max(0, stage.Top - wr.Top);
-            int cr = Math.Min(wr.Width, stage.Right - wr.Left);
-            int cb = Math.Min(wr.Height, stage.Bottom - wr.Top);
+            int cr = Math.Min(wr.Width - cl, stage.Right - wr.Left);
+            int cb = Math.Min(wr.Height - ct, stage.Bottom - wr.Top);
             if (cr > cl && cb > ct)
             {
                 crop = Rectangle.FromLTRB(cl, ct, cr, cb);
@@ -304,6 +305,8 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         if (ownsAfter) after?.Dispose();
         after = null;
         ownsAfter = true;
+        if (before == null && surfaceHasPicture)
+            PresentDirect(0, null, 0, null);
         Unregister(ref nextLive);
         lastNx = lastSide = int.MinValue;
     }
@@ -461,8 +464,19 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
             if (r1 < w) PatBlt(dc, r1, 0, w - r1, h, BLACKNESS);
         }
 
-        if (b != null && b1 > b0) BitBlt(dc, b0, 0, b1 - b0, Math.Min(h, b.H), b.Dc, b0 - bx, 0, SRCCOPY);
-        if (a != null && a1 > a0) BitBlt(dc, a0, 0, a1 - a0, Math.Min(h, a.H), a.Dc, a0 - ax, 0, SRCCOPY);
+        surfaceHasPicture = b != null || a != null;
+        if (b != null && b1 > b0)
+        {
+            int bh = Math.Min(h, b.H);
+            BitBlt(dc, b0, 0, b1 - b0, bh, b.Dc, b0 - bx, 0, SRCCOPY);
+            if (bh < h) PatBlt(dc, b0, bh, b1 - b0, h - bh, BLACKNESS);
+        }
+        if (a != null && a1 > a0)
+        {
+            int ah = Math.Min(h, a.H);
+            BitBlt(dc, a0, 0, a1 - a0, ah, a.Dc, a0 - ax, 0, SRCCOPY);
+            if (ah < h) PatBlt(dc, a0, ah, a1 - a0, h - ah, BLACKNESS);
+        }
         ReleaseDC(Handle, dc);
     }
 
