@@ -34,6 +34,7 @@ internal sealed class TouchpadGestures : IDisposable
     Mode mode;
     double sx, sy, lastValue;
     long lastFrameMs, pendingAtMs, dragDropMs;
+    bool suppressMove, hasDeferredMove;
 
     /// <summary>Movement before a drag starts, as a fraction of the touchpad width.</summary>
     public double DeadZone { get; set; } = 0.02;
@@ -98,10 +99,18 @@ internal sealed class TouchpadGestures : IDisposable
             if (sizeHid <= 0 || count <= 0) return;
 
             if (reportBuf.Length < sizeHid) reportBuf = new byte[sizeHid];
+            suppressMove = count > 1;
+            hasDeferredMove = false;
             for (int i = 0; i < count; i++)
             {
+                if (i == count - 1) suppressMove = false;
                 Marshal.Copy(rawBuf + off + 8 + i * sizeHid, reportBuf, 0, sizeHid);
                 Process(dev, reportBuf, (uint)sizeHid);
+            }
+            if (hasDeferredMove && mode == Mode.Drag)
+            {
+                hasDeferredMove = false;
+                DragMoved?.Invoke(lastValue);
             }
         }
         catch (Exception ex)
@@ -318,11 +327,15 @@ internal sealed class TouchpadGestures : IDisposable
             return;
         }
 
-        double v = mode == Mode.Drag ? (lastValue + 0.80 * (fx - lastValue)) : fy;
+        double v = mode == Mode.Drag ? (lastValue + 0.90 * (fx - lastValue)) : fy;
         lastValue = v;
         samples.Add((now, v));
         if (samples.Count > 64) samples.RemoveRange(0, samples.Count - 64);
-        if (mode == Mode.Drag) DragMoved?.Invoke(v);
+        if (mode == Mode.Drag)
+        {
+            if (suppressMove) hasDeferredMove = true;
+            else DragMoved?.Invoke(v);
+        }
         else VDragMoved?.Invoke(v);
     }
 

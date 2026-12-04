@@ -83,8 +83,10 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
     {
         public IntPtr Thumb;
         public SIZE SourceSize;
-        public Rectangle Crop;   // visible part of the source window (empty = whole window)
+        public Rectangle Crop;   // visible part of the source window in thumbnail source pixels (empty = whole window)
+        public int DestLeft;     // left offset inside stage (0 for full-stage windows)
         public int DestTop;      // top offset inside stage (0 for full-stage windows)
+        public int DestWidth;    // width inside stage
         public int DestHeight;   // height inside stage
         public int LastX = int.MinValue;
         public bool LastVisible;
@@ -177,30 +179,47 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
 
         int w = stage.Width, h = stage.Height;
         Rectangle crop = Rectangle.Empty;
-        int destTop = 0, destH = h;
+        int destLeft = 0, destTop = 0, destW = w, destH = h;
 
         if (wr.Width > 0 && wr.Height > 0 &&
             (wr.Left != stage.Left || wr.Top != stage.Top || wr.Width != w || wr.Height != h))
         {
-            // Maximized windows include invisible resize borders around the screen (e.g. -12,-12).
-            // DWM thumbnail source coordinates start at the window's real top-left corner, so crop to the visible stage.
-            int cl = Math.Max(0, stage.Left - wr.Left);
-            int ct = Math.Max(0, stage.Top - wr.Top);
-            int cr = Math.Min(wr.Width - cl, stage.Right - wr.Left);
-            int cb = Math.Min(wr.Height - ct, stage.Bottom - wr.Top);
-            if (cr > cl && cb > ct)
+            int visL = Math.Max(stage.Left, wr.Left);
+            int visT = Math.Max(stage.Top, wr.Top);
+            int visR = Math.Min(stage.Right, wr.Right);
+            int visB = Math.Min(stage.Bottom, wr.Bottom);
+            if (visR > visL && visB > visT)
             {
-                crop = Rectangle.FromLTRB(cl, ct, cr, cb);
-                destTop = Math.Max(0, wr.Top + ct - stage.Top);
-                destH = crop.Height;
+                destLeft = visL - stage.Left;
+                destTop = visT - stage.Top;
+                destW = visR - visL;
+                destH = visB - visT;
+
+                // Map visible stage intersection into thumbnail source coordinates.
+                // Scale when the window's render buffer differs from its screen rect (e.g. different-res game or DPI scaling),
+                // while preserving 1:1 pixel coordinates for maximized windows with ~12px invisible resize borders.
+                bool scaledBuffer = size.cx > 0 && size.cy > 0 && (size.cx < wr.Width - 36 || size.cx > wr.Width + 4);
+                double sx = scaledBuffer ? (double)size.cx / wr.Width : 1.0;
+                double sy = scaledBuffer ? (double)size.cy / wr.Height : 1.0;
+
+                int cl = (int)Math.Round((visL - wr.Left) * sx);
+                int ct = (int)Math.Round((visT - wr.Top) * sy);
+                int cr = (int)Math.Round((visR - wr.Left) * sx);
+                int cb = (int)Math.Round((visB - wr.Top) * sy);
+                if (cr > cl && cb > ct)
+                    crop = Rectangle.FromLTRB(cl, ct, cr, cb);
             }
         }
-        else if (size.cx > w || size.cy > h)
+        else if (size.cx > 0 && size.cy > 0)
         {
-            crop = new Rectangle((size.cx - w) / 2, (size.cy - h) / 2, w, h);
+            crop = new Rectangle(0, 0, size.cx, size.cy);
         }
 
-        var live = new Live { Thumb = t, SourceSize = size, Crop = crop, DestTop = destTop, DestHeight = destH };
+        var live = new Live
+        {
+            Thumb = t, SourceSize = size, Crop = crop,
+            DestLeft = destLeft, DestTop = destTop, DestWidth = destW, DestHeight = destH,
+        };
         HideLive(live);
         return live;
     }
@@ -208,9 +227,10 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
     void PlaceLive(Live? l, int x, bool show)
     {
         if (l == null) return;
-        int w = stage.Width;
-        int left = Math.Max(0, x), right = Math.Min(w, x + w);
-        bool visible = show && right > left;
+        int winLeft = x + l.DestLeft;
+        int winRight = winLeft + l.DestWidth;
+        int left = Math.Max(0, winLeft), right = Math.Min(stage.Width, winRight);
+        bool visible = show && right > left && l.DestWidth > 0 && l.DestHeight > 0;
         if (!visible)
         {
             if (l.LastVisible) HideLive(l);
@@ -225,23 +245,19 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         if (l.Crop.IsEmpty)
         {
             p.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY;
-            p.rcDestination = new RECT { Left = x, Top = top, Right = x + w, Bottom = bottom };
+            p.rcDestination = new RECT { Left = winLeft, Top = top, Right = winRight, Bottom = bottom };
             DwmUpdateThumbnailProperties(l.Thumb, ref p);
         }
         else
         {
-            int srcRight = Math.Min(l.Crop.Right, l.Crop.Left + (right - x));
-            int destRight = left + (srcRight - (l.Crop.Left + (left - x)));
-            if (destRight <= left) { HideLive(l); return; }
+            double sx = (double)l.Crop.Width / l.DestWidth;
+            int srcLeft = l.Crop.Left + (int)Math.Round((left - winLeft) * sx);
+            int srcRight = l.Crop.Left + (int)Math.Round((right - winLeft) * sx);
+            if (srcRight <= srcLeft) { HideLive(l); return; }
+
             p.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY;
-            p.rcDestination = new RECT { Left = left, Top = top, Right = destRight, Bottom = bottom };
-            p.rcSource = new RECT
-            {
-                Left = l.Crop.Left + (left - x),
-                Top = l.Crop.Top,
-                Right = srcRight,
-                Bottom = l.Crop.Bottom,
-            };
+            p.rcDestination = new RECT { Left = left, Top = top, Right = right, Bottom = bottom };
+            p.rcSource = new RECT { Left = srcLeft, Top = l.Crop.Top, Right = srcRight, Bottom = l.Crop.Bottom };
             if (DwmUpdateThumbnailProperties(l.Thumb, ref p) != 0 && l.SourceSize.cx > 0 && l.SourceSize.cy > 0)
             {
                 p.rcSource.Right = Math.Min(p.rcSource.Right, l.SourceSize.cx);
@@ -340,14 +356,16 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
     }
 
     /// <summary>Critically-damped spring from current offset and finger velocity to target (zero snap, zero overshoot).</summary>
-    public void AnimateSpring(double from, double to, double velocityPxPerSec, int side, double omega = 13.5)
+    public void AnimateSpring(double from, double to, double velocityPxPerSec, int side, double omega = 12.0, bool isCancel = false)
     {
         if (stage.Width <= 0 || (curLive == null && before == null)) return;
         double dx = from - to;
         if (Math.Abs(dx) < 0.5) { Frame(to, side); return; }
 
-        double maxV = stage.Width * 2.5;
+        double maxV = stage.Width * (isCancel ? 1.0 : 2.0);
         double v0 = Math.Clamp(velocityPxPerSec, -maxV, maxV);
+        // On a cancel, never let lingering outward finger velocity kick the space further away before returning.
+        if (isCancel && Math.Sign(v0) != Math.Sign(to - from)) v0 = 0;
 
         timeBeginPeriod(1);
         try
@@ -355,22 +373,19 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
             var sw = Stopwatch.StartNew();
             while (true)
             {
-                double beforeFlush = sw.Elapsed.TotalMilliseconds;
-                if (DwmFlush() != 0) Thread.Sleep(8);
-                else
-                {
-                    double flushMs = sw.Elapsed.TotalMilliseconds - beforeFlush;
-                    if (flushMs < 0.4) Thread.Sleep(8);
-                }
                 double t = sw.Elapsed.TotalSeconds;
                 double exp = Math.Exp(-omega * t);
                 double c = v0 + omega * dx;
                 double pos = to + (dx + c * t) * exp;
                 double vel = (v0 - omega * c * t) * exp;
 
-                bool done = t >= 0.65 || (t >= 0.06 && Math.Abs(pos - to) < 0.75 && Math.Abs(vel) < 10.0);
+                bool done = t >= 0.75 || (t >= 0.06 && Math.Abs(pos - to) < 0.75 && Math.Abs(vel) < 10.0);
                 Frame(done ? to : pos, side);
                 if (done) break;
+
+                double beforeFlush = sw.Elapsed.TotalMilliseconds;
+                if (DwmFlush() != 0) Thread.Sleep(4);
+                else if (sw.Elapsed.TotalMilliseconds - beforeFlush < 0.4) Thread.Sleep(4);
             }
         }
         finally
@@ -406,16 +421,13 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
             var sw = Stopwatch.StartNew();
             while (true)
             {
-                double beforeFlush = sw.Elapsed.TotalMilliseconds;
-                if (DwmFlush() != 0) Thread.Sleep(8);
-                else
-                {
-                    double flushMs = sw.Elapsed.TotalMilliseconds - beforeFlush;
-                    if (flushMs < 0.4) Thread.Sleep(8);
-                }
                 double t = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / Math.Max(1, durationMs));
                 frame(t);
                 if (t >= 1.0) break;
+
+                double beforeFlush = sw.Elapsed.TotalMilliseconds;
+                if (DwmFlush() != 0) Thread.Sleep(4);
+                else if (sw.Elapsed.TotalMilliseconds - beforeFlush < 0.4) Thread.Sleep(4);
             }
         }
         finally

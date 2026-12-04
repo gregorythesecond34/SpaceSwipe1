@@ -456,7 +456,7 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
             bool commit = towardsNeighbour && (far || flick) && !flickBack;
 
             double target = commit ? -d.PreparedDir * travel : 0;
-            overlay.AnimateSpring(o, target, v, d.PreparedDir, commit ? 13.5 : 10.0);
+            overlay.AnimateSpring(o, target, v, d.PreparedDir, commit ? 12.0 : 8.0, isCancel: !commit);
             if (commit && d.Prep is { } p)
             {
                 // Now do the real switch, behind the final frame (which already shows the target exactly).
@@ -575,6 +575,13 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
             Send(Key(VK_MENU, false));
             SetForegroundWindow(h);
             Send(Key(VK_NONAME, false), Key(VK_NONAME, true), Key(VK_MENU, true));
+        }
+
+        if (IsZoomed(h))
+        {
+            var tray = FindWindow("Shell_TrayWnd", null);
+            if (tray != IntPtr.Zero)
+                SetWindowPos(tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 

@@ -126,6 +126,7 @@ internal static class Program
             settings.Save();
         }
 
+        try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
         Application.Run(new TrayContext(settings));
     }
 
