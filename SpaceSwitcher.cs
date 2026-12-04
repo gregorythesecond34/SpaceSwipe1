@@ -456,7 +456,13 @@ internal sealed class SpaceSwitcher(WindowTracker tracker, SlideOverlay overlay,
             bool commit = towardsNeighbour && (far || flick) && !flickBack;
 
             double target = commit ? -d.PreparedDir * travel : 0;
-            overlay.AnimateSpring(o, target, v, d.PreparedDir, commit ? 12.0 : 8.0, isCancel: !commit);
+            if (commit)
+                overlay.AnimateSpring(o, target, v, d.PreparedDir, 12.0, isCancel: false);
+            else
+            {
+                int cancelMs = Math.Clamp((int)(240 + Math.Abs(o) / d.W * 320), 240, 400);
+                overlay.AnimateOffset(o, 0, cancelMs, d.PreparedDir);
+            }
             if (commit && d.Prep is { } p)
             {
                 // Now do the real switch, behind the final frame (which already shows the target exactly).

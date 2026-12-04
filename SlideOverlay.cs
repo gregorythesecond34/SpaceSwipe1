@@ -436,7 +436,7 @@ internal sealed class SlideOverlay : NativeWindow, IDisposable
         }
     }
 
-    static double EaseOut(double t) => 1 - Math.Pow(1 - t, 4);
+    static double EaseOut(double t) => 1 - Math.Pow(1 - t, 3);
 
     void PresentState()
     {
